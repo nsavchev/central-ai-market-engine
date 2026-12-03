@@ -18,7 +18,15 @@ TAGS = {
 
 
 def select_fact(gaap, tags, period_end, instant=False, as_of_date=None):
+    selected = _select_fact(gaap, tags, period_end, instant, as_of_date)
+    return selected[0] if selected is not None else None
+
+
+def _select_fact(gaap, tags, period_end, instant=False, as_of_date=None, *, provenance=False):
     candidates = []
+    if provenance:
+        period = date.fromisoformat(period_end)
+        cutoff = date.fromisoformat(as_of_date)
 
     for tag in tags:
         records = gaap.get(tag, {}).get(
@@ -29,7 +37,18 @@ def select_fact(gaap, tags, period_end, instant=False, as_of_date=None):
             if r.get("form") not in ("10-K", "10-K/A"):
                 continue
 
-            if as_of_date is not None:
+            if provenance:
+                filed = r.get("filed")
+                accession = r.get("accn")
+                if not isinstance(filed, str) or not isinstance(accession, str) or not accession.strip():
+                    continue
+                try:
+                    filing_date = date.fromisoformat(filed)
+                except ValueError:
+                    continue
+                if filing_date.isoformat() != filed or not period <= filing_date <= cutoff:
+                    continue
+            elif as_of_date is not None:
                 date.fromisoformat(as_of_date)
                 filed = r.get("filed")
                 if not filed or filed > as_of_date:
@@ -71,6 +90,8 @@ def select_fact(gaap, tags, period_end, instant=False, as_of_date=None):
                 if not 330 <= days <= 380:
                     continue
 
+            if provenance and (isinstance(r["val"], bool) or not Decimal(str(r["val"])).is_finite()):
+                continue
             candidates.append((
                 r.get("filed", ""),
                 r.get("accn", ""),
@@ -82,11 +103,35 @@ def select_fact(gaap, tags, period_end, instant=False, as_of_date=None):
         return None
 
     best = max(candidates)
-    return Decimal(str(best[3]))
+    return Decimal(str(best[3])), best[0], best[1], tags[-best[2]]
 
 
 def sec_to_financials(data, symbol, period_end, as_of_date=None):
     """Build an annual financial model from SEC facts."""
+    financials, _ = _normalize(data, symbol, period_end, as_of_date)
+    return financials
+
+
+def sec_snapshot_payload(data, symbol, period_end, *, as_of_date):
+    """Prepare a payload with evidence per selected financial field."""
+    cik = data.get("cik")
+    if type(cik) is not int or not 1 <= cik <= 9999999999:
+        raise ValueError("Invalid SEC CIK")
+    cutoff = date.fromisoformat(as_of_date)
+    if cutoff.isoformat() != as_of_date or cutoff < date.fromisoformat(period_end):
+        raise ValueError("Invalid SEC as-of date")
+    financials, filings = _normalize(data, symbol, period_end, as_of_date, provenance=True)
+    if not filings:
+        raise ValueError("No SEC facts with filing provenance at cutoff")
+    return {
+        **financials.model_dump(mode="json"),
+        "units": "ones",
+        "accounting_standard": "US_GAAP",
+        "sec_provenance": {"cik": cik, "as_of_date": as_of_date, "fields": filings},
+    }
+
+
+def _normalize(data, symbol, period_end, as_of_date, *, provenance=False):
 
     gaap = data.get("facts", {}).get("us-gaap", {})
 
@@ -96,9 +141,10 @@ def sec_to_financials(data, symbol, period_end, as_of_date=None):
     date.fromisoformat(period_end)
 
     values = {}
+    filings = {}
 
     for field, tags in TAGS.items():
-        values[field] = select_fact(
+        selected = _select_fact(
             gaap,
             tags,
             period_end,
@@ -107,7 +153,12 @@ def sec_to_financials(data, symbol, period_end, as_of_date=None):
                 "shareholders_equity",
             ),
             as_of_date=as_of_date,
+            provenance=provenance,
         )
+        values[field] = selected[0] if selected is not None else None
+        if provenance and selected is not None:
+            _, filed, accession, tag = selected
+            filings[field] = {"filed": filed, "accession": accession, "tag": tag}
 
     return Financials(
         symbol=symbol.upper(),
@@ -116,4 +167,4 @@ def sec_to_financials(data, symbol, period_end, as_of_date=None):
         currency="USD",
         source="sec_edgar",
         **values,
-    )
+    ), filings
