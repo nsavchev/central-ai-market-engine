@@ -281,3 +281,45 @@ def test_sec_to_financials_point_in_time_integration():
             as_of_date=as_of,
         )
         assert result.revenue == expected
+
+
+def test_sec_snapshot_preserves_filing_identity():
+    from app.sec_financials import sec_snapshot_payload
+
+    facts = {
+        "cik": 123,
+        "facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+            make_fact(100, start="2024-09-29"),
+            {**make_fact(120, start="2024-09-29", filed="2025-11-15"),
+             "accn": "TEST-002"},
+        ]}}}},
+    }
+    snapshot = sec_snapshot_payload(
+        facts, "demo", "2025-09-27", as_of_date="2025-11-01",
+    )
+    assert snapshot["symbol"] == "DEMO"
+    assert snapshot["source"] == "sec_edgar"
+    assert snapshot["revenue"] == "100"
+    assert snapshot["sec_provenance"] == {
+        "cik": 123,
+        "as_of_date": "2025-11-01",
+        "fields": {"revenue": {
+            "filed": "2025-10-31", "accession": "TEST-001", "tag": "Revenues",
+        }},
+    }
+
+
+def test_disabled_sec_source_rejects_before_snapshot_sql():
+    from datetime import datetime, timezone
+
+    from app.fundamentals_history import store_sec_snapshot
+
+    class NoDatabase:
+        def execute(self, *args, **kwargs):
+            raise AssertionError("disabled SEC import reached SQL")
+
+    with pytest.raises(PermissionError):
+        store_sec_snapshot(
+            NoDatabase(), {}, "DEMO", "2025-09-27", as_of_date="2025-11-01",
+            retrieved_at=datetime(2025, 11, 1, tzinfo=timezone.utc),
+        )
