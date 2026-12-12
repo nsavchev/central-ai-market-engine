@@ -17,7 +17,7 @@ TAGS = {
 }
 
 
-def select_fact(gaap, tags, period_end, instant=False, as_of_date=None):
+def select_fact(gaap, tags, period_end, instant=False):
     candidates = []
 
     for tag in tags:
@@ -28,23 +28,6 @@ def select_fact(gaap, tags, period_end, instant=False, as_of_date=None):
         for r in records:
             if r.get("form") not in ("10-K", "10-K/A"):
                 continue
-
-            if as_of_date is not None:
-                date.fromisoformat(as_of_date)
-                filed = r.get("filed")
-                if not filed or filed > as_of_date:
-                    continue
-
-            if r.get("fp") not in (None, "FY"):
-                continue
-
-            if r.get("fy") is not None:
-                if (
-                    not isinstance(r["fy"], int)
-                    or isinstance(r["fy"], bool)
-                    or abs(r["fy"] - date.fromisoformat(period_end).year) > 1
-                ):
-                    continue
 
             if r.get("end") != period_end:
                 continue
@@ -85,7 +68,7 @@ def select_fact(gaap, tags, period_end, instant=False, as_of_date=None):
     return Decimal(str(best[3]))
 
 
-def sec_to_financials(data, symbol, period_end, as_of_date=None):
+def sec_to_financials(data, symbol, period_end):
     """Build an annual financial model from SEC facts."""
 
     gaap = data.get("facts", {}).get("us-gaap", {})
@@ -106,7 +89,6 @@ def sec_to_financials(data, symbol, period_end, as_of_date=None):
                 "total_assets",
                 "shareholders_equity",
             ),
-            as_of_date=as_of_date,
         )
 
     return Financials(
